@@ -41,29 +41,42 @@ def step(name, ok, detail=''):
     print('[%s] %s%s' % ('PASS' if ok else 'FAIL', name, ('\n       ' + detail) if detail else ''))
 
 
-def run_fixed(argv, env=None, stdin=None, timeout=300):
-    """Run a fixed argument list built by this script (no shell, no external input)."""
-    allowed = {'cscf', 'pip3', 'npm', sys.executable}
-    if not argv or argv[0] not in allowed:
-        raise ValueError('unexpected command: %r' % (argv[:1],))
-    return subprocess.run(argv, env=env, input=stdin, capture_output=True, text=True,  # nosec B603 # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
-                          timeout=timeout, check=False)
+def run_hook(args, env, stdin=''):
+    """Run the hook's main() in-process with the given environment, stdin and stdout."""
+    import contextlib
+    import importlib.util
+    import io
+    from unittest import mock
+    spec = importlib.util.spec_from_file_location('cscf_guard', HOOK)
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+    out = io.StringIO()
+    with mock.patch.dict(os.environ, env, clear=True), \
+            mock.patch.object(sys, 'stdin', io.StringIO(stdin)), \
+            contextlib.redirect_stdout(out):
+        code = guard.main(list(args))
+    return code or 0, out.getvalue()
 
 
-def download_cmd(dest):
-    if shutil.which('pip3'):
-        return ['pip3', 'download', '--no-deps', '--no-cache-dir', '--disable-pip-version-check',
-                '-d', dest, 'six==1.17.0']
-    if shutil.which('npm'):
-        return ['npm', 'pack', 'ms@2.1.3', '--pack-destination', dest, '--cache', os.path.join(dest, '.npm')]
-    return None
+def downloader():
+    return 'pip3' if shutil.which('pip3') else 'npm' if shutil.which('npm') else None
 
 
 def run_cscf(env, dest, use_cscf=True):
-    cmd = download_cmd(dest)
-    if use_cscf:
-        cmd = ['cscf', '--log-level=info'] + cmd
-    r = run_fixed(cmd, env=env)
+    """Download one pinned test package into dest. Every command is a literal list."""
+    kw = dict(cwd=dest, env=env, capture_output=True, text=True, timeout=300, check=False)
+    tool = downloader()
+    if tool == 'pip3' and use_cscf:
+        r = subprocess.run(['cscf', '--log-level=info', 'pip3', 'download', '--no-deps', '--no-cache-dir',
+                            '--disable-pip-version-check', '-d', '.', 'six==1.17.0'], **kw)
+    elif tool == 'pip3':
+        r = subprocess.run(['pip3', 'download', '--no-deps', '--no-cache-dir',
+                            '--disable-pip-version-check', '-d', '.', 'six==1.17.0'], **kw)
+    elif use_cscf:
+        r = subprocess.run(['cscf', '--log-level=info', 'npm', 'pack', 'ms@2.1.3', '--pack-destination', '.',
+                            '--cache', './.npm'], **kw)
+    else:
+        r = subprocess.run(['npm', 'pack', 'ms@2.1.3', '--pack-destination', '.', '--cache', './.npm'], **kw)
     files = [f for f in os.listdir(dest) if not f.startswith('.')]
     return r, files
 
@@ -86,24 +99,25 @@ def main():
 
     # 1. cscf installed
     path = shutil.which('cscf')
-    ver = run_fixed(['cscf', '--version'], timeout=30).stdout.strip() if path else ''
+    ver = subprocess.run(['cscf', '--version'], capture_output=True, text=True, timeout=30,
+                         check=False).stdout.strip() if path else ''
     step('cscf installed', bool(path), ver or 'not on PATH')
     if not path:
         return finish()
-    if not download_cmd('.'):
+    if not downloader():
         step('pip3 or npm available for the test download', False)
         return finish()
 
     # 2. credentials valid
-    r = run_fixed([sys.executable, HOOK, '--check'], env=env, timeout=60)
-    step('credentials valid for cscf', r.returncode == 0, r.stdout.strip().replace('\n', '\n       '))
-    creds_ok = r.returncode == 0
+    code, out = run_hook(['--check'], env)
+    step('credentials valid for cscf', code == 0, out.strip().replace('\n', '\n       '))
+    creds_ok = code == 0
 
     # 3. hook denies a bare install and points at cscf
     ev = json.dumps({'tool_name': 'Bash', 'tool_input': {'command': 'npm install ms@2.1.3'}})
-    r = run_fixed([sys.executable, HOOK], env=env, stdin=ev, timeout=60)
+    code, out = run_hook([], env, stdin=ev)
     try:
-        hso = json.loads(r.stdout)['hookSpecificOutput']
+        hso = json.loads(out)['hookSpecificOutput']
         ok = hso['permissionDecision'] == 'deny' and 'cscf npm install ms@2.1.3' in hso['permissionDecisionReason']
     except Exception:
         ok = False

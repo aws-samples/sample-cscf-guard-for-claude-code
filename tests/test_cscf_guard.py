@@ -8,14 +8,18 @@ Run:  uv run --no-project python -I -m unittest discover -s tests -v
 Fake `aws` and `cscf` executables are put first on PATH so no network or AWS
 account is needed. FAKE_AWS=ok|expired|nocreds|noprofile|network|ssonet selects the aws behaviour.
 """
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import stat
-import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'hooks', 'cscf_guard.py')
 
@@ -33,12 +37,20 @@ FAKE_AWS = textwrap.dedent('''\
     ''')
 
 
+_spec = importlib.util.spec_from_file_location('cscf_guard', HOOK)
+guard = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(guard)
+
+
 def run_local_hook(args, env, stdin=None):
-    """Run the repo's own hook with the current interpreter. The argument list is fixed by
-    the test code (interpreter path, hook path, literal flags); no shell, no external input."""
-    argv = [sys.executable, HOOK] + [a for a in args if a in ('--check', '--session-start')]
-    return subprocess.run(argv, input=stdin, env=env, capture_output=True, text=True,  # nosec B603 # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
-                          timeout=60, check=False)
+    """Run the hook's main() in-process with a replaced environment, stdin and stdout.
+    The hook reads every setting at call time, so this matches a separate process."""
+    out = io.StringIO()
+    with mock.patch.dict(os.environ, env, clear=True), \
+            mock.patch.object(sys, 'stdin', io.StringIO(stdin or '')), \
+            contextlib.redirect_stdout(out):
+        code = guard.main(list(args))
+    return SimpleNamespace(returncode=code or 0, stdout=out.getvalue(), stderr='')
 
 
 class GuardTest(unittest.TestCase):
