@@ -1,0 +1,10 @@
+{
+  "name": "cscf-guard",
+  "version": "0.1.0",
+  "description": "Routes agent package installs (npm, pip, cargo, go, mvn, gem, dotnet) through the AWS Continuum for software supply chain CLI (cscf) and checks AWS credentials before each cscf run. uv is exempt.",
+  "author": {
+    "name": "Amazon Web Services"
+  },
+  "license": "MIT-0",
+  "repository": "https://github.com/aws-samples/sample-cscf-guard-for-claude-code"
+}

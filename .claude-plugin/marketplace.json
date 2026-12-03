@@ -1,0 +1,14 @@
+{
+  "name": "cscf-guard-marketplace",
+  "owner": {
+    "name": "Amazon Web Services"
+  },
+  "plugins": [
+    {
+      "name": "cscf-guard",
+      "source": "./",
+      "description": "Route agent package installs through cscf."
+    }
+  ],
+  "description": "cscf-guard: route coding-agent package installs through AWS Continuum for software supply chain (cscf)."
+}

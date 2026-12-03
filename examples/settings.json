@@ -1,0 +1,15 @@
+{
+  "env": {
+    "CSCF_PROFILE": "cscf-dev",
+    "CSCF_REGION": "us-west-2"
+  },
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [ { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/cscf_guard.py\" --session-start", "timeout": 60 } ] }
+    ],
+    "PreToolUse": [
+      { "matcher": "Bash",
+        "hooks": [ { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/cscf_guard.py\"", "timeout": 60 } ] }
+    ]
+  }
+}

@@ -1,0 +1,6 @@
+This sample has no third-party dependencies and contains no third-party source code,
+images, fonts, datasets or models.
+
+The hook and tests use only the Python standard library. At runtime it calls tools the
+user installs separately under their own licenses: the AWS CLI, the AWS Continuum for
+software supply chain CLI (cscf) and Claude Code. They are not distributed with this sample.
