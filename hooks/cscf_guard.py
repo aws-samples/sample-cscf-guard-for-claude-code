@@ -328,9 +328,9 @@ def check_credentials(env, use_cache=True):
     """Return (state, detail). state: 'ok' | 'invalid' | 'unknown'."""
     if os.environ.get('CSCF_GUARD_NO_CRED_CHECK') == '1':
         return 'unknown', 'check skipped (CSCF_GUARD_NO_CRED_CHECK=1)'
-    # Resolve aws from the hook's own PATH (never from the command), and run it by absolute path.
-    aws = shutil.which('aws', path=os.environ.get('PATH'))
-    if not aws:
+    # aws is always resolved from the hook's own PATH, never from the command's.
+    env = dict(env, PATH=os.environ.get('PATH', ''))
+    if not shutil.which('aws', path=env['PATH']):
         return 'unknown', 'aws CLI not found; credentials not pre-checked'
     ident = '|'.join(env.get(k, '') for k in (
         'AWS_PROFILE', 'AWS_ACCESS_KEY_ID', 'AWS_SESSION_TOKEN', 'AWS_REGION',
@@ -341,8 +341,8 @@ def check_credentials(env, use_cache=True):
     if cached is not None:
         return 'ok', cached + ' (cached)'
     try:
-        # Fixed argument list (no shell, no user input); absolute aws path from the hook's PATH.
-        r = subprocess.run([aws, 'sts', 'get-caller-identity', '--output', 'json'],
+        # Fixed argument list (no shell, no user input); `aws` comes from the hook's own PATH.
+        r = subprocess.run(['aws', 'sts', 'get-caller-identity', '--output', 'json'],
                            env=env, capture_output=True, text=True, timeout=CRED_TIMEOUT)
     except subprocess.TimeoutExpired:
         return 'unknown', 'credential check timed out'

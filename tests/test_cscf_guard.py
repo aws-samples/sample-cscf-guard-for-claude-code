@@ -332,7 +332,7 @@ class InlineEnvTest(HookCase):
         self.assertEqual(self.decision(out), 'allow')
         self.assertEqual(len(self.aws_calls()), 1)
 
-    def test_aws_is_run_by_absolute_path_from_hook_path(self):
+    def test_aws_is_resolved_from_the_hook_path(self):
         seen = []
         real = guard.subprocess.run
 
@@ -341,7 +341,14 @@ class InlineEnvTest(HookCase):
             return real(argv, **kw)
         with mock.patch.object(guard.subprocess, 'run', spy):
             self.run_hook('cscf npm ci')
-        self.assertEqual(seen, [(os.path.join(self.bin, 'aws'), self.env['PATH'])])
+        self.assertEqual(seen, [('aws', self.env['PATH'])])
+
+    def test_path_in_passed_env_is_replaced_by_hook_path(self):
+        # Defence in depth: even if a caller passes another PATH, the check uses the hook's.
+        with mock.patch.dict(os.environ, dict(self.env), clear=True):
+            state, _ = guard.check_credentials(dict(self.env, PATH=self.evil), use_cache=False)
+        self.assertEqual(state, 'ok')
+        self.assertFalse(os.path.exists(self.marker))
 
 
 if __name__ == '__main__':
