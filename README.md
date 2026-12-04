@@ -7,7 +7,8 @@ and asks the developer to refresh AWS credentials when they expire.
 > **Disclaimer:** This is sample code for demonstration and learning. It is not intended for production use
 > as-is. It is a guard rail for an AI agent, not a security boundary (see [Limits](#limits-read-before-relying-on-it)).
 > Review, test and adapt it to your own security requirements before you use it with real workloads.
-> AWS Continuum for software supply chain is in preview and is subject to change.
+> AWS Continuum for software supply chain is in preview and is subject to change. Security in your own
+> environment is your responsibility under the [AWS Shared Responsibility Model](https://aws.amazon.com/compliance/shared-responsibility-model/).
 
 | Piece | What it does |
 |---|---|
@@ -26,6 +27,7 @@ Requirements: Python 3.8+ (`python3` on PATH, standard library only), `cscf`, an
    { "Version": "2012-10-17",
      "Statement": [ { "Effect": "Allow", "Action": "continuum:CreatePackageDecision", "Resource": "*" } ] }
    ```
+   `continuum:CreatePackageDecision` doesn't support resource-level permissions, which is why `Resource` is `"*"`. The permission set grants nothing else.
    Assign it to developers in that account. For CI, attach the same statement to the build role.
 3. Optional: add deny policies (`KEV`, `INSPECTOR_SEVERITY`, `PACKAGE_IDENTITY`), starting in AUDIT mode. The malicious-package baseline is always on.
 
@@ -62,7 +64,7 @@ With these set, the hook requires every cscf command to carry `AWS_PROFILE=cscf-
 
 | Test | Command | Proves |
 |---|---|---|
-| Offline unit tests (28) | `python3 -m unittest discover -s tests -v` | Dependency commands are denied with the right `cscf` rerun (including npx flags and `python -I -m pip`); uv, non-downloading commands, quoted text and heredocs pass; cscf commands must carry `CSCF_PROFILE`/`CSCF_REGION` and are credential-checked once per credential set; expired, missing or unknown profiles deny and show the refresh command; network errors don't; a bad TTL value doesn't crash the hook; the cache file is mode 0600 and never hides a failed check. |
+| Offline unit tests (37) | `python3 -m unittest discover -s tests -v` | Dependency commands are denied with the right `cscf` rerun (including npx flags and `python -I -m pip`); uv, non-downloading commands, quoted text and heredocs pass; cscf commands must carry `CSCF_PROFILE`/`CSCF_REGION` and are credential-checked once per credential set; expired, missing or unknown profiles deny and show the refresh command; network errors don't; a bad TTL value doesn't crash the hook; the cache file is mode 0600 and never hides a failed check; inline `PATH`, `LD_*`/`DYLD_*`, `PYTHON*`, `AWS_CONFIG_FILE` and credential variables on a cscf command are denied before `aws` runs, and other inline variables never reach the check. |
 | Live check (network + AWS) | `python3 tests/live_cscf_check.py --profile cscf-dev` | **cscf is really in the download path.** With deliberately invalid credentials, a plain `pip3 download six==1.17.0` succeeds (control), but the same download through cscf is blocked (exit 1, nothing downloaded). With your real credentials the cscf download succeeds. Uses `npm pack ms@2.1.3` if pip3 is missing. Test packages are pinned. |
 | Agent end to end (uses model tokens) | `sh tests/e2e_agent_check.sh` and `sh tests/e2e_agent_check.sh expired` | A real Claude session gets denied on `npm install`, reruns it as `cscf npm install`, and the package installs. With an unusable profile, the agent stops and asks you to fix the credentials (the test profile doesn't exist, so the hint is `aws configure sso`). Each prints PASS/FAIL and exits 0/1. |
 | Status | `python3 hooks/cscf_guard.py --check` | cscf path, profile, region and credential state. Exit 1 = cscf missing or credentials invalid. Exit 0 = not known to be broken; read the state (`unknown` means the check couldn't run). It prints your caller ARN, so don't paste the output publicly. |
@@ -82,7 +84,7 @@ To check that your **deny policies** apply, create an ENFORCE `PACKAGE_IDENTITY`
 
 ## When credentials expire
 
-Before each cscf command, the hook runs `aws sts get-caller-identity` with the environment cscf will get. A success is cached for 5 minutes (`CSCF_GUARD_CRED_TTL`), so a session that expires inside that window is caught by cscf itself (exit 1). If the check fails:
+Before each cscf command, the hook runs `aws sts get-caller-identity`. It runs the `aws` found on the hook's own PATH, with the hook's own environment plus only the inline `AWS_PROFILE`, `AWS_REGION` and `AWS_DEFAULT_REGION` from the command. This check runs before Claude Code asks you to approve the command, so a cscf command that sets `PATH`, `LD_*`/`DYLD_*`, `PYTHON*`, `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CA_BUNDLE`, `AWS_ENDPOINT_URL*` or credential variables inline is denied without running anything. Set those in your own shell or settings if you really need them. A success is cached for 5 minutes (`CSCF_GUARD_CRED_TTL`), so a session that expires inside that window is caught by cscf itself (exit 1). If the check fails:
 
 - The command is denied, and Claude Code shows you: `cscf-guard: AWS credentials for cscf (profile cscf-dev) are missing or expired: <error> cscf blocks every package when authentication fails. Refresh them by typing this in the Claude Code prompt: ! aws sso login --profile cscf-dev`
 - The agent is told not to log in for you, and to wait.
@@ -111,6 +113,14 @@ Before each cscf command, the hook runs `aws sts get-caller-identity` with the e
 - **Proxies:** if npm, pip or cargo sets its own proxy, cscf exits 1. Use `HTTPS_PROXY` / `NO_PROXY` instead.
 - **Install scripts still run** for allowed packages. cscf isn't a sandbox.
 - **Preview:** cscf behaviour, regions and pricing (per package evaluation, with a 30-day free trial) may change.
+
+## Clean up
+
+1. Remove the plugin (`/plugin uninstall cscf-guard@cscf-guard-marketplace`), or delete the copied `.claude/hooks/cscf_guard.py`, `.claude/skills/cscf-package-installs/` and the hook entries in `.claude/settings.json`. Remove `CSCF_PROFILE` / `CSCF_REGION` from your Claude Code settings.
+2. Delete the credential-check cache: `rm -rf ~/.cache/cscf-guard` (or `$XDG_CACHE_HOME/cscf-guard`).
+3. In IAM Identity Center, remove the `ContinuumPackageCheck` account assignments and delete the permission set. Remove the statement from CI build roles.
+4. Delete the Continuum deny policies you created for testing, in each account and region you used.
+5. Optionally uninstall cscf (`npm uninstall --global @aws-continuum/continuum-supply-chain-firewall` or `pip uninstall aws-continuum-supply-chain-firewall`) and remove the `cscf-dev` profile from `~/.aws/config`.
 
 ## Security
 

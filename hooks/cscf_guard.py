@@ -69,6 +69,16 @@ INSTALL_CSCF = ('`npm install --global @aws-continuum/continuum-supply-chain-fir
                 'or `pip install aws-continuum-supply-chain-firewall`')
 CRED_TIMEOUT = 15     # seconds per aws sts call; hooks.json allows 60 s per hook run
 
+# The credential check runs BEFORE Claude Code's permission prompt, so nothing the agent
+# writes into the command may reach it except these selector variables.
+CHECK_ENV_ALLOW = ('AWS_PROFILE', 'AWS_REGION', 'AWS_DEFAULT_REGION')
+# Inline assignments on a cscf command that could make the check (or cscf) run other code,
+# read other config, or use other credentials. Such commands are denied outright.
+UNSAFE_ASSIGN = re.compile(
+    r'^(PATH|LD_\w*|DYLD_\w*|PYTHON\w*|AWS_CONFIG_FILE|AWS_SHARED_CREDENTIALS_FILE|AWS_CA_BUNDLE|'
+    r'AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_SECURITY_TOKEN|'
+    r'AWS_WEB_IDENTITY_TOKEN_FILE|AWS_ROLE_ARN|AWS_CONTAINER_\w*|AWS_ENDPOINT_URL\w*)$')
+
 # stderr patterns. Network trouble is checked first: cscf fails open when Continuum is
 # unreachable, so the guard should not block on it.
 NET_ERRORS = re.compile(
@@ -261,12 +271,19 @@ def _cache_dir():
     return os.path.join(base, 'cscf-guard')
 
 
+def unsafe_assignments(prefix):
+    """Names of inline assignments that must not be set on a cscf command."""
+    return [p.split('=', 1)[0] for p in prefix if UNSAFE_ASSIGN.match(p.split('=', 1)[0])]
+
+
 def effective_env(prefix=()):
-    """The environment cscf will actually see: current env + inline assignments."""
+    """Environment for the credential check: the hook's own env plus only the allowed
+    inline selectors (AWS_PROFILE / AWS_REGION / AWS_DEFAULT_REGION)."""
     env = os.environ.copy()
     for p in prefix:
         k, v = p.split('=', 1)
-        env[k] = v
+        if k in CHECK_ENV_ALLOW:
+            env[k] = v
     return env
 
 
@@ -311,7 +328,9 @@ def check_credentials(env, use_cache=True):
     """Return (state, detail). state: 'ok' | 'invalid' | 'unknown'."""
     if os.environ.get('CSCF_GUARD_NO_CRED_CHECK') == '1':
         return 'unknown', 'check skipped (CSCF_GUARD_NO_CRED_CHECK=1)'
-    if not shutil.which('aws', path=env.get('PATH')):
+    # Resolve aws from the hook's own PATH (never from the command), and run it by absolute path.
+    aws = shutil.which('aws', path=os.environ.get('PATH'))
+    if not aws:
         return 'unknown', 'aws CLI not found; credentials not pre-checked'
     ident = '|'.join(env.get(k, '') for k in (
         'AWS_PROFILE', 'AWS_ACCESS_KEY_ID', 'AWS_SESSION_TOKEN', 'AWS_REGION',
@@ -322,8 +341,8 @@ def check_credentials(env, use_cache=True):
     if cached is not None:
         return 'ok', cached + ' (cached)'
     try:
-        # Fixed argument list (no shell, no user input); `aws` is resolved from env['PATH'].
-        r = subprocess.run(['aws', 'sts', 'get-caller-identity', '--output', 'json'],
+        # Fixed argument list (no shell, no user input); absolute aws path from the hook's PATH.
+        r = subprocess.run([aws, 'sts', 'get-caller-identity', '--output', 'json'],
                            env=env, capture_output=True, text=True, timeout=CRED_TIMEOUT)
     except subprocess.TimeoutExpired:
         return 'unknown', 'credential check timed out'
@@ -401,6 +420,14 @@ def pre_tool_use(event):
     if not shutil.which('cscf'):
         return deny('cscf is not on PATH. Stop and ask the user to install it: ' + INSTALL_CSCF + '.',
                     'cscf-guard: cscf is not installed. Install it with ' + INSTALL_CSCF + '.')
+    for seg, prefix, toks in cscf_segs:
+        bad = unsafe_assignments(prefix)
+        if bad:
+            return deny('cscf-guard denied this command: cscf commands must not set %s inline. '
+                        'These variables change which program, configuration or credentials run. '
+                        'Remove them and rerun; if the user really needs them, ask the user to set '
+                        'them in their own shell or settings.' % ', '.join(sorted(set(bad))),
+                        'cscf-guard: denied a cscf command that set %s inline.' % ', '.join(sorted(set(bad))))
     checked = set()
     for seg, prefix, toks in cscf_segs:
         env = effective_env(prefix)

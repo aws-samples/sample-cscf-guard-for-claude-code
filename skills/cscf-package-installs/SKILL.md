@@ -17,6 +17,7 @@ description: Run every package install through the AWS Continuum for software su
    - `npx <tool>` becomes `cscf npm exec --yes -- <tool>`
    - `python -m pip install x` becomes `cscf pip install x`
    - Keep inline variables in front: `NODE_ENV=dev cscf npm ci`
+   - Never set `PATH`, `LD_*`, `DYLD_*`, `PYTHON*`, `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CA_BUNDLE`, `AWS_ENDPOINT_URL*` or AWS credential variables inline on a cscf command. The hook denies it. If one of them is really needed, ask the user to set it in their own shell or settings.
    - If the session context or the hook says to prefix `AWS_PROFILE=... AWS_REGION=...`, include them on every cscf command: `AWS_PROFILE=cscf-dev AWS_REGION=us-west-2 cscf npm ci`
    - Build/test commands that fetch dependencies also go through cscf: `cscf cargo test`, `cscf go test ./...`, `cscf mvn verify`
 2. **uv and uvx are exempt.** Use `uv add`, `uv sync` and `uv run` as normal, without cscf.

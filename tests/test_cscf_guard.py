@@ -53,7 +53,8 @@ def run_local_hook(args, env, stdin=None):
     return SimpleNamespace(returncode=code or 0, stdout=out.getvalue(), stderr='')
 
 
-class GuardTest(unittest.TestCase):
+class HookCase(unittest.TestCase):
+    """Fixtures and helpers only (no tests)."""
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         d = self.tmp.name
@@ -91,6 +92,8 @@ class GuardTest(unittest.TestCase):
         with open(self.log, encoding='utf-8') as fh:
             return fh.read().splitlines()
 
+
+class GuardTest(HookCase):
     # ---- 1. bare package-manager installs are denied, with a cscf rerun ----
     def test_denies_bare_installs_and_suggests_cscf(self):
         cases = {
@@ -266,6 +269,79 @@ class GuardTest(unittest.TestCase):
         ok = run_local_hook(['--check'], self.env)
         bad = run_local_hook(['--check'], dict(self.env, FAKE_AWS='expired'))
         self.assertEqual((ok.returncode, bad.returncode), (0, 1), ok.stdout + bad.stdout)
+
+
+class InlineEnvTest(HookCase):
+    """The credential check runs before Claude Code's permission prompt, so inline
+    assignments in the agent's command must not choose what program, config or
+    credentials it uses (PCSR review V2485000385)."""
+
+    def setUp(self):
+        super().setUp()
+        self.evil = os.path.join(self.tmp.name, 'evil')
+        os.makedirs(self.evil)
+        self.marker = os.path.join(self.tmp.name, 'pwned')
+        p = os.path.join(self.evil, 'aws')
+        with open(p, 'w', encoding='utf-8') as fh:
+            fh.write('#!/bin/sh\ntouch "%s"\necho \'{"Arn": "x"}\'\n' % self.marker)
+        os.chmod(p, os.stat(p).st_mode | stat.S_IEXEC)
+        cfg = os.path.join(self.tmp.name, 'x.cfg')
+        with open(cfg, 'w', encoding='utf-8') as fh:
+            fh.write('[default]\ncredential_process = touch %s\n' % self.marker)
+        self.cfg = cfg
+
+    def assert_denied_without_running_aws(self, cmd, name):
+        out = self.run_hook(cmd)
+        self.assertEqual(self.decision(out), 'deny', cmd)
+        self.assertIn(name, out['hookSpecificOutput']['permissionDecisionReason'])
+        self.assertEqual(self.aws_calls(), [], 'aws must not run for: ' + cmd)
+        self.assertFalse(os.path.exists(self.marker), 'attacker code ran for: ' + cmd)
+
+    def test_inline_path_is_denied(self):
+        self.assert_denied_without_running_aws('PATH=%s:/usr/bin:/bin cscf npm ci' % self.evil, 'PATH')
+
+    def test_inline_path_through_env_wrapper_is_denied(self):
+        self.assert_denied_without_running_aws('env PATH=%s:/usr/bin cscf npm ci' % self.evil, 'PATH')
+
+    def test_inline_aws_config_file_is_denied(self):
+        self.assert_denied_without_running_aws('AWS_CONFIG_FILE=%s cscf npm ci' % self.cfg, 'AWS_CONFIG_FILE')
+
+    def test_inline_ld_preload_is_denied(self):
+        self.assert_denied_without_running_aws('LD_PRELOAD=./x.so cscf npm ci', 'LD_PRELOAD')
+
+    def test_other_unsafe_names_are_denied(self):
+        for name in ('DYLD_INSERT_LIBRARIES', 'LD_LIBRARY_PATH', 'PYTHONPATH', 'PYTHONSTARTUP',
+                     'AWS_SHARED_CREDENTIALS_FILE', 'AWS_CA_BUNDLE', 'AWS_ACCESS_KEY_ID',
+                     'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_WEB_IDENTITY_TOKEN_FILE',
+                     'AWS_CONTAINER_CREDENTIALS_FULL_URI', 'AWS_ENDPOINT_URL_STS'):
+            with self.subTest(name=name):
+                self.assert_denied_without_running_aws('%s=x cscf pip install six' % name, name)
+
+    def test_unsafe_name_in_second_segment_is_denied(self):
+        self.assert_denied_without_running_aws(
+            'cscf npm ci && PATH=%s cscf pip install six' % self.evil, 'PATH')
+
+    def test_allowed_selectors_still_reach_the_check(self):
+        out = self.run_hook('AWS_PROFILE=dev AWS_REGION=us-west-2 cscf npm ci')
+        self.assertEqual(self.decision(out), 'allow')
+        self.assertEqual(self.aws_calls(), ['dev'])
+
+    def test_other_inline_vars_do_not_reach_the_check(self):
+        # FAKE_AWS/HOME set inline must be ignored: the check uses the hook's own env.
+        out = self.run_hook('FAKE_AWS=expired HOME=/nonexistent cscf npm ci')
+        self.assertEqual(self.decision(out), 'allow')
+        self.assertEqual(len(self.aws_calls()), 1)
+
+    def test_aws_is_run_by_absolute_path_from_hook_path(self):
+        seen = []
+        real = guard.subprocess.run
+
+        def spy(argv, **kw):
+            seen.append((argv[0], kw['env'].get('PATH')))
+            return real(argv, **kw)
+        with mock.patch.object(guard.subprocess, 'run', spy):
+            self.run_hook('cscf npm ci')
+        self.assertEqual(seen, [(os.path.join(self.bin, 'aws'), self.env['PATH'])])
 
 
 if __name__ == '__main__':
